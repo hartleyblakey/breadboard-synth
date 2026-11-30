@@ -1,0 +1,15 @@
+breadboards_old.blend
+*.blend1
+*.xcf
+__pycache__/
+textures/*.xcf
+resources/*
+!resources/polyhaven_manifest.json
+!resources/models
+images/
+labels/
+output/
+samples/
+test_renders/
+.venv
+notes/
