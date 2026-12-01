@@ -1,3 +1,4 @@
+from functools import lru_cache
 from random import Random
 from pathlib import Path
 
@@ -42,6 +43,10 @@ def read_image(filepath, format=None, chbegin=0, chend=None, subimage=None) -> n
 
     return arr
 
+def write_image(pixels: np.ndarray, filepath, format=None):
+    buf = oiio.ImageBuf(pixels)
+    buf.write(str(filepath))
+
 def main():
     parser = argparse.ArgumentParser(description="Convert raw json dump labels to a YOLO format for 2 point resistor labels")
 
@@ -63,23 +68,24 @@ def main():
         "normal",
         "depth",
         "amodal",
-        "id"
+        "id",
+        "multi",
     ] + ["none"] * 10
 
-    def get_image():
-        label: SceneLabel = load_label(paths[i])
+    @lru_cache(maxsize=20)
+    def compute_image(vis, idx):
+        label: SceneLabel = load_label(paths[idx])
 
-        vis = vis_names[sel]
+        n = paths[idx].stem
 
-        n = paths[i].stem
         res = np.array([label.width, label.height])
 
         rng = Random(n)
 
         if vis == "render":
-            return read_image(input / "images" / "rendered" / f"{n}.png")
+            return read_image(input / "images" / "rendered" / f"{n}.png")[..., :3]
         elif vis == "normal":
-            return read_image(input / "images" / "normal" / f"{n}.png")
+            return read_image(input / "images" / "normal" / f"{n}.png")[..., :3]
         elif vis == "depth":
             depth = read_image(input / "images" / "depth" / f"{n}.exr")[:, :, 0]
 
@@ -90,8 +96,9 @@ def main():
             
             return cv2.applyColorMap(depth8, cv2.COLORMAP_MAGMA)[..., ::-1]
         elif vis == "pose":
-            base = read_image(input / "images" / "rendered" / f"{n}.png")
-
+            base = read_image(input / "images" / "rendered" / f"{n}.png")[..., :3]
+            base = np.ascontiguousarray(base)
+            print(base.shape)
             for _, l in label.keypoints["breadboard"]["screen"].items():
                 pt = np.array(l)[:2] * res
                 cv2.circle(base, pt.astype(int), 5, [128, 255, 128], -1)
@@ -141,17 +148,47 @@ def main():
             colors = vecs / np.linalg.norm(vecs, axis=-1, keepdims=True)
 
             return base + colors[ids % len(colors)]
+        elif vis == "multi":
+            base = compute_image("pose", idx)
+
+            stack = [
+                compute_image("depth", idx),
+                compute_image("normal", idx),
+                compute_image("amodal", idx) * 255,
+                compute_image("id", idx) * 255
+            ]
+
+            o = np.array([res[0] // 2, res[1] // 2]).astype(int)
+
+            resized = [img[o[1]:o[1]+res[1]//4, o[0]: o[0] + res[0] // 4] for img in stack]
+
+            clamped = [np.clip(img, 0, 255) for img in resized]
+            
+            return np.vstack([base, np.hstack(clamped)]).astype(np.uint8)
         else:
             return np.zeros((label.height, label.width, 3))
 
-    annotated = get_image()
+
+    vis_images: dict[tuple[str, str], np.ndarray] = {}
+    vis_lru: dict[tuple[str, str], int] = {}
+    version = 0
+
+    annotated = compute_image(vis_names[sel], i)
 
     changed = False
+
+
+    winname = "visualized: q:quit - s:save - " + "".join([f" {i}:{n} -" for i, n in enumerate(vis_names) if n != "none"])
+
+    cv2.namedWindow(winname, cv2.WINDOW_NORMAL)
 
     while True:
 
         if changed:
-            annotated = get_image()
+            annotated = compute_image(vis_names[sel], i)
+            changed = False
+            version += 1
+
 
         inp = cv2.waitKey(16)
         if inp == ord('a'):
@@ -163,10 +200,12 @@ def main():
         if inp >= ord('0') and inp <= ord('9'):
             sel = inp - ord('0')
             changed = True
+        if inp == ord('s'):
+            write_image(annotated, f"{paths[i].stem}-{vis_names[sel]}.jpg")
         if inp == ord('q'):
             break
         
-        cv2.imshow("visualized: q:quit -" + "".join([f" {i}:{n} -" for i, n in enumerate(vis_names) if n != "none"]), annotated[..., :3][..., ::-1])
+        cv2.imshow(winname, annotated[..., :3][..., ::-1])
 
 
     print("ok")

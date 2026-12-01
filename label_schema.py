@@ -7,17 +7,17 @@ SCHEMA_VERSION = 4
 
 @dataclass
 class KeypointLabels:
-    world: list[list[float]]
-    screen: list[list[float]]
-    label: list[str]
-    vis: list[float]
+    world: list[list[float]] # (n, 3)
+    screen: list[list[float]] # (n, 3)
+    label: list[str] # (n,)
+    vis: list[float] # (n,) 0..1 visibility fraction
 
 @dataclass
 class ComponentLabel:
     component_type: str
     instance_name: str
-    aabb: list[float]
-    params: dict[str, Any]
+    aabb: list[float] # YOLO style cx, cy, sx, sy aabb
+    params: dict[str, Any] # component specififc metadata like color or noise scale
     keypoints: KeypointLabels
 
 @dataclass
