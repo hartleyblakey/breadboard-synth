@@ -61,6 +61,17 @@ def write_resistor_labels_yolo(scene_label: SceneLabel, path):
     fmt = ["%d"] + ["%.6f"] * 4 + kp_fmt * ((labels.shape[1] - 5) // len(kp_fmt))
     np.savetxt(path, labels, fmt=fmt, newline='\n', delimiter=' ')
 
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".exr"}
+
+def index_images(directory: Path) -> dict[str, Path]:
+    """Map stem -> path for every image in the directory."""
+    return {
+        p.stem: p
+        for p in directory.iterdir()
+        if p.suffix.lower() in IMAGE_EXTS
+    }
+
 def read_image(filepath, format=None, chbegin=0, chend=None, subimage=None) -> np.ndarray:
     inp = oiio.ImageInput.open(str(filepath))
     if inp is None:
@@ -85,7 +96,7 @@ def write_image(pixels: np.ndarray, filepath, format=None):
     buf = oiio.ImageBuf(pixels)
     buf.write(str(filepath))
 
-def convert_one(p, input, output, val_fraction):
+def convert_one(p: Path, render_index: dict[str, Path], output: Path, val_fraction: float):
 
     label = load_label(p)
 
@@ -99,7 +110,7 @@ def convert_one(p, input, output, val_fraction):
 
     write_resistor_labels_yolo(label, out_label)
 
-    in_rendered = input / "images" / "rendered" / (p.stem + ".png")
+    in_rendered = render_index[p.stem]
     rendered = read_image(in_rendered)
 
     out_rendered = output / split / "images" / (p.stem + ".jpg")
@@ -128,13 +139,15 @@ def main():
 
     paths = list((input / "labels").iterdir())
 
+    render_index = index_images(input / "images" / "rendered")
+
     print(f"Converting {len(paths)} labels...")
     
     num_milestones = 100
 
     milestones = np.round(np.linspace(0, len(paths) - 1, num_milestones)).astype(int)
 
-    work = partial(convert_one, input=input, output=output, val_fraction = args.val_fraction)
+    work = partial(convert_one, render_index=render_index, output=output, val_fraction = args.val_fraction)
 
     with ProcessPoolExecutor(max_workers=os.cpu_count()) as executor:
         for i, result in enumerate(executor.map(work, paths)):
