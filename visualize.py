@@ -11,8 +11,6 @@ import json
 from pydantic import TypeAdapter
 from label_schema import SceneLabel, SCHEMA_VERSION
 
-import os
-
 import cv2
 
 _pydantic_adapter = TypeAdapter(SceneLabel)
@@ -47,6 +45,24 @@ def write_image(pixels: np.ndarray, filepath, format=None):
     buf = oiio.ImageBuf(pixels)
     buf.write(str(filepath))
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".exr"}
+def index_images(directory: Path) -> dict[str, Path]:
+    """Map stem -> path for every image in the directory."""
+
+    if not directory.exists():
+        return {}
+
+    return {
+        p.stem: p
+        for p in directory.iterdir()
+        if p.suffix.lower() in IMAGE_EXTS
+    }
+
+def get_paths_index(directory: Path) -> dict[str, dict[str, Path]]:
+    return {
+        p: index_images(directory / p) for p in ["rendered", "normal", "depth", "masks"]
+    }
+
 def main():
     parser = argparse.ArgumentParser(description="Convert raw json dump labels to a YOLO format for 2 point resistor labels")
 
@@ -72,6 +88,15 @@ def main():
         "multi",
     ] + ["none"] * 10
 
+    if not (input / "images" / "normal").exists():
+        vis_names.remove("normal")
+    
+    if not (input / "images" / "depth").exists():
+        vis_names.remove("depth")
+
+
+    paths_index = get_paths_index(input / "images")
+
     @lru_cache(maxsize=20)
     def compute_image(vis, idx):
         label: SceneLabel = load_label(paths[idx])
@@ -82,21 +107,32 @@ def main():
 
         rng = Random(n)
 
+        zeros = np.zeros((label.height, label.width, 4))
+
         if vis == "render":
-            return read_image(input / "images" / "rendered" / f"{n}.png")[..., :3]
+            return read_image(paths_index["rendered"][n])[..., :3]
         elif vis == "normal":
-            return read_image(input / "images" / "normal" / f"{n}.png")[..., :3]
+            if paths_index["normal"].get(n) is None:
+                return zeros[..., :3]
+            return read_image(paths_index["normal"][n])[..., :3]
         elif vis == "depth":
-            depth = read_image(input / "images" / "depth" / f"{n}.exr")[:, :, 0]
+            if paths_index["depth"].get(n) is None:
+                return zeros[..., :3]
+
+            depth = read_image(paths_index["depth"][n])[:, :, 0]
 
             depth -= np.min(depth)
-            depth /= np.max(depth)
+
+            maxval = np.max(depth)
+
+            if maxval > 0:
+                depth /= maxval
 
             depth8 = (depth * 255).astype(np.uint8)
             
             return cv2.applyColorMap(depth8, cv2.COLORMAP_MAGMA)[..., ::-1]
         elif vis == "pose":
-            base = read_image(input / "images" / "rendered" / f"{n}.png")[..., :3]
+            base = read_image(paths_index["rendered"][n])[..., :3]
             base = np.ascontiguousarray(base)
             print(base.shape)
             for _, l in label.keypoints["breadboard"]["screen"].items():
@@ -127,8 +163,8 @@ def main():
 
             return base
         elif vis == "amodal":
-            base = read_image(input / "images" / "rendered" / f"{n}.png")[..., :3].astype(float) / 1024
-            anotated = base.copy()
+            base = read_image(paths_index["rendered"][n])[..., :3]
+            anotated = base.astype(float).copy() / 1024.0
             with np.load(input / "images" / "amodal_masks" / f"{n}.npz") as data:
                 masks = data["masks"]
 
@@ -141,13 +177,13 @@ def main():
 
             return anotated * (5 / len(masks))
         elif vis == "id":
-            base = read_image(input / "images" / "rendered" / f"{n}.png")[..., :3].astype(float) / 1024
-            ids = read_image(input / "images" / "masks" / f"{n}.png").astype(int)[:, :, 0]
+            base = read_image(paths_index["rendered"][n])[..., :3]
+            ids = read_image(paths_index["masks"][n]).astype(int)[:, :, 0]
 
             vecs = [np.array([rng.random(), rng.random(), rng.random()]) for _ in range(512)]
             colors = vecs / np.linalg.norm(vecs, axis=-1, keepdims=True)
 
-            return base + colors[ids % len(colors)]
+            return base.astype(float) / 1024 + colors[ids % len(colors)]
         elif vis == "multi":
             base = compute_image("pose", idx)
 
@@ -169,14 +205,9 @@ def main():
             return np.zeros((label.height, label.width, 3))
 
 
-    vis_images: dict[tuple[str, str], np.ndarray] = {}
-    vis_lru: dict[tuple[str, str], int] = {}
-    version = 0
-
     annotated = compute_image(vis_names[sel], i)
 
     changed = False
-
 
     winname = "visualized: q:quit - s:save - " + "".join([f" {i}:{n} -" for i, n in enumerate(vis_names) if n != "none"])
 
@@ -187,8 +218,6 @@ def main():
         if changed:
             annotated = compute_image(vis_names[sel], i)
             changed = False
-            version += 1
-
 
         inp = cv2.waitKey(16)
         if inp == ord('a'):
